@@ -1,70 +1,31 @@
-name: Build Standalone Chess Mod APK
-
+name: build-v4-1
 on:
   push:
-    branches: [ main, master ]
+    branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: write
-
 jobs:
-  build:
+  apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
+          distribution: temurin
           java-version: '17'
-          distribution: 'temurin'
-
-      - name: Prepare Stockfish binary for arm64-v8a
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
-          NDK_BIN=$(find / -name "aarch64-linux-android*-clang++" 2>/dev/null | sort -V | tail -n 1 || true)
-
-          if [ -z "$NDK_BIN" ] && command -v sdkmanager >/dev/null 2>&1; then
-            yes | sdkmanager --licenses >/dev/null 2>&1 || true
-            sdkmanager "ndk;26.3.11579264" >/dev/null 2>&1 || true
-            NDK_BIN=$(find / -name "aarch64-linux-android*-clang++" 2>/dev/null | sort -V | tail -n 1 || true)
-          fi
-
-          git clone --depth 1 https://github.com/official-stockfish/Stockfish.git /tmp/sf
-          cd /tmp/sf/src
-
-          if [ -n "$NDK_BIN" ]; then
-            echo "Compiling with NDK: $NDK_BIN"
-            make -j$(nproc) build ARCH=armv8 CXX="$NDK_BIN" LDFLAGS="-static-libstdc++"
-            cp stockfish "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
-          else
-            echo "NDK not found, installing clang/stockfish fallback..."
-            sudo apt-get update -qq && sudo apt-get install -y -qq clang make stockfish
-            cp "$(command -v stockfish)" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
-          fi
-
-          chmod +x "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
-          file "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so" || true
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
-
-      - name: Build Debug APK
-        run: gradle assembleDebug
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Upload Release APK
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'push'
-        with:
-          tag_name: v4-latest
-          name: Chess Arrow Standalone v4
-          files: app/build/outputs/apk/debug/app-debug.apk
+          gradle-version: '8.7'
+      - name: Install Android SDK 34
+        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+      - name: Python bridge tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Release APK
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v4-1-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" app/build/outputs/apk/debug/app-debug.apk --target "$GITHUB_SHA" --title "Chess Arrow V4.1 · build $GITHUB_RUN_NUMBER" --notes "Debug APK. Install only from your own repository."
