@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
 import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -15,16 +17,24 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -37,20 +47,20 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
+
+    private static final int REQ_CAPTURE = 1001;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -63,23 +73,30 @@ public class MainActivity extends Activity {
         sv.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("CHESS ARROW // MOD MENU");
+        title.setText("CHESS ARROW // STANDALONE v4");
         title.setTextColor(0xFF00F5A0);
-        title.setTextSize(22);
+        title.setTextSize(21);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("Визуальный оверлей v3.0 с плавающим меню поверх игры.\n\n1. Выдай разрешение поверх окон.\n2. Нажми «Запустить оверлей» — появится плавающая кнопка ♟.\n3. В Termux запусти: python overlay_bridge.py live");
-        sub.setTextColor(0xFFB0B8C8);
+        sub.setText("Полностью автономный режим без Termux и Python:\n"
+                + "• Встроенный захват экрана (MediaProjection)\n"
+                + "• Встроенный движок Stockfish внутри APK\n"
+                + "• Плавающее мод-меню с калибровкой доски\n\n"
+                + "Инструкция:\n"
+                + "1. Выдай разрешение поверх окон.\n"
+                + "2. Нажми «Запустить автономный оверлей» и разреши запись экрана.\n"
+                + "3. В игре открой мод-меню (♟) → «Калибровка доски» и наведи сетку на 8×8 клеток.");
+        sub.setTextColor(0xFFB8C2D4);
         sub.setTextSize(14);
-        sub.setPadding(0, 20, 0, 40);
+        sub.setPadding(0, 20, 0, 36);
         root.addView(sub);
 
         root.addView(styledBtn("1. РАЗРЕШИТЬ ПОВЕРХ ОКОН", 0xFF1F2430, 0xFFFFFFFF, v ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())))));
 
-        root.addView(styledBtn("2. ЗАПУСТИТЬ ОВЕРЛЕЙ", 0xFF00C875, 0xFF09120D, v -> {
+        root.addView(styledBtn("2. ЗАПУСТИТЬ АВТОНОМНЫЙ ОВЕРЛЕЙ", 0xFF00C875, 0xFF09120D, v -> {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Сначала разреши показ поверх окон", Toast.LENGTH_LONG).show();
                 return;
@@ -87,9 +104,8 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= 33) {
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
             }
-            Intent i = new Intent(this, OverlayService.class);
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
-            Toast.makeText(this, "Мод-меню запущено!", Toast.LENGTH_SHORT).show();
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
         }));
 
         root.addView(styledBtn("ОСТАНОВИТЬ ОВЕРЛЕЙ", 0xFF2A181C, 0xFFFF6B6B, v -> {
@@ -98,6 +114,19 @@ public class MainActivity extends Activity {
         }));
 
         setContentView(sv);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_CAPTURE && resultCode == RESULT_OK && data != null) {
+            Intent svc = new Intent(this, OverlayService.class);
+            svc.putExtra("code", resultCode);
+            svc.putExtra("data", data);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
+            Toast.makeText(this, "Автономный режим запущен!", Toast.LENGTH_SHORT).show();
+            moveTaskToBack(true);
+        }
     }
 
     private Button styledBtn(String text, int bg, int fg, View.OnClickListener l) {
@@ -114,136 +143,342 @@ public class MainActivity extends Activity {
         btn.setBackground(gd);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 0, 0, 24);
+        lp.setMargins(0, 0, 0, 22);
         btn.setLayoutParams(lp);
-        btn.setPadding(32, 32, 32, 32);
+        btn.setPadding(32, 30, 32, 30);
         btn.setOnClickListener(l);
         return btn;
     }
 
-    // --- МОДЕЛИ ДАННЫХ ---
+    // =========================================================================
+    // ШАХМАТНОЕ СОСТОЯНИЕ И РАСПОЗНАВАНИЕ ИЗМЕНЕНИЙ ПО КАДРАМ
+    // =========================================================================
+    static class BoardTracker {
+        // 8x8 массив символов: 'R','N','B','Q','K','P' (белые), 'r','n','b','q','k','p' (чёрные), '.' (пусто)
+        char[][] grid = new char[8][8];
+        boolean whiteTurn = true;
+        boolean whiteBottom = true;
+        int[][] prevSig = new int[8][8];
+        boolean hasPrev = false;
+
+        BoardTracker() {
+            resetStart();
+        }
+
+        void resetStart() {
+            String[] rows = {
+                    "rnbqkbnr",
+                    "pppppppp",
+                    "........",
+                    "........",
+                    "........",
+                    "........",
+                    "PPPPPPPP",
+                    "RNBQKBNR"
+            };
+            for (int r = 0; r < 8; r++) {
+                grid[r] = rows[r].toCharArray();
+            }
+            whiteTurn = true;
+            hasPrev = false;
+        }
+
+        // Вычисляем сигнатуру каждой клетки из Bitmap (средняя яркость + контраст центра клетки)
+        int[][] computeSignatures(Bitmap bmp, float bx, float by, float bs) {
+            int[][] sig = new int[8][8];
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            for (int row = 0; row < 8; row++) {
+                for (int col = 0; col < 8; col++) {
+                    int rIdx = whiteBottom ? row : (7 - row);
+                    int cIdx = whiteBottom ? col : (7 - col);
+                    float cx = bx + (col + 0.5f) * bs;
+                    float cy = by + (row + 0.5f) * bs;
+                    int rad = Math.max(4, (int) (bs * 0.24f));
+                    long sumLum = 0;
+                    long sumSq = 0;
+                    int count = 0;
+                    int step = Math.max(1, rad / 4);
+                    for (int dy = -rad; dy <= rad; dy += step) {
+                        int py = (int) (cy + dy);
+                        if (py < 0 || py >= h) continue;
+                        for (int dx = -rad; dx <= rad; dx += step) {
+                            int px = (int) (cx + dx);
+                            if (px < 0 || px >= w) continue;
+                            int c = bmp.getPixel(px, py);
+                            int lum = ((c >> 16) & 0xFF) * 3 + ((c >> 8) & 0xFF) * 6 + (c & 0xFF);
+                            sumLum += lum;
+                            sumSq += (long) lum * lum;
+                            count++;
+                        }
+                    }
+                    if (count > 0) {
+                        int mean = (int) (sumLum / count);
+                        int var = (int) Math.sqrt(Math.max(0, (sumSq / count) - (long) mean * mean));
+                        sig[rIdx][cIdx] = (mean << 12) | (var & 0xFFF);
+                    }
+                }
+            }
+            return sig;
+        }
+
+        // Проверяем, изменилась ли доска, и обновляем позицию
+        boolean updateFromBitmap(Bitmap bmp, float bx, float by, float bs) {
+            int[][] cur = computeSignatures(bmp, bx, by, bs);
+            if (!hasPrev) {
+                prevSig = cur;
+                hasPrev = true;
+                return true;
+            }
+            List<int[]> changed = new ArrayList<>();
+            for (int r = 0; r < 8; r++) {
+                for (int c = 0; c < 8; c++) {
+                    int m1 = prevSig[r][c] >> 12, v1 = prevSig[r][c] & 0xFFF;
+                    int m2 = cur[r][c] >> 12, v2 = cur[r][c] & 0xFFF;
+                    int diff = Math.abs(m1 - m2) + Math.abs(v1 - v2) * 2;
+                    if (diff > 190) {
+                        changed.add(new int[]{r, c, diff, v2});
+                    }
+                }
+            }
+            if (changed.size() < 2 || changed.size() > 6) {
+                return false; // Либо ничего не изменилось, либо анимация/перекрытие
+            }
+
+            // Рокировка (изменилось 4 клетки на 1-й или 8-й горизонтали)
+            if (changed.size() == 4) {
+                boolean applied = tryCastle(changed);
+                if (applied) {
+                    prevSig = cur;
+                    whiteTurn = !whiteTurn;
+                    return true;
+                }
+            }
+
+            // Обычный ход или взятие (ищем откуда ушла фигура и куда пришла)
+            int[] from = null, to = null;
+            int minVar = Integer.MAX_VALUE;
+            int maxVar = -1;
+            for (int[] cell : changed) {
+                int r = cell[0], c = cell[1], var = cell[3];
+                char p = grid[r][c];
+                boolean isOurPiece = (p != '.') && (whiteTurn == Character.isUpperCase(p));
+                if (isOurPiece && var < minVar) {
+                    minVar = var;
+                    from = cell;
+                }
+            }
+            for (int[] cell : changed) {
+                if (from != null && cell[0] == from[0] && cell[1] == from[1]) continue;
+                int var = cell[3];
+                if (var > maxVar) {
+                    maxVar = var;
+                    to = cell;
+                }
+            }
+
+            if (from != null && to != null) {
+                char piece = grid[from[0]][from[1]];
+                // Превращение пешки
+                if (piece == 'P' && to[0] == 0) piece = 'Q';
+                if (piece == 'p' && to[0] == 7) piece = 'q';
+                grid[to[0]][to[1]] = piece;
+                grid[from[0]][from[1]] = '.';
+                prevSig = cur;
+                whiteTurn = !whiteTurn;
+                return true;
+            }
+            return false;
+        }
+
+        private boolean tryCastle(List<int[]> changed) {
+            int row = whiteTurn ? 7 : 0;
+            int onRow = 0;
+            for (int[] c : changed) if (c[0] == row) onRow++;
+            if (onRow != 4) return false;
+            // Короткая рокировка e1-g1 / e8-g8
+            if (grid[row][4] == (whiteTurn ? 'K' : 'k') && grid[row][7] == (whiteTurn ? 'R' : 'r')
+                    && grid[row][5] == '.' && grid[row][6] == '.') {
+                grid[row][6] = grid[row][4];
+                grid[row][5] = grid[row][7];
+                grid[row][4] = '.';
+                grid[row][7] = '.';
+                return true;
+            }
+            // Длинная рокировка e1-c1 / e8-c8
+            if (grid[row][4] == (whiteTurn ? 'K' : 'k') && grid[row][0] == (whiteTurn ? 'R' : 'r')
+                    && grid[row][1] == '.' && grid[row][2] == '.' && grid[row][3] == '.') {
+                grid[row][2] = grid[row][4];
+                grid[row][3] = grid[row][0];
+                grid[row][4] = '.';
+                grid[row][0] = '.';
+                return true;
+            }
+            return false;
+        }
+
+        String toFen() {
+            StringBuilder sb = new StringBuilder();
+            for (int r = 0; r < 8; r++) {
+                int empty = 0;
+                for (int c = 0; c < 8; c++) {
+                    char ch = grid[r][c];
+                    if (ch == '.') {
+                        empty++;
+                    } else {
+                        if (empty > 0) {
+                            sb.append(empty);
+                            empty = 0;
+                        }
+                        sb.append(ch);
+                    }
+                }
+                if (empty > 0) sb.append(empty);
+                if (r < 7) sb.append('/');
+            }
+            sb.append(whiteTurn ? " w " : " b ");
+            // Права на рокировку по текущему положению королей и ладей
+            StringBuilder cast = new StringBuilder();
+            if (grid[7][4] == 'K' && grid[7][7] == 'R') cast.append('K');
+            if (grid[7][4] == 'K' && grid[7][0] == 'R') cast.append('Q');
+            if (grid[0][4] == 'k' && grid[0][7] == 'r') cast.append('k');
+            if (grid[0][4] == 'k' && grid[0][0] == 'r') cast.append('q');
+            sb.append(cast.length() > 0 ? cast.toString() : "-");
+            sb.append(" - 0 1");
+            return sb.toString();
+        }
+    }
+
+    // =========================================================================
+    // ВСТРОЕННЫЙ ДВИЖОК STOCKFISH (UCI)
+    // =========================================================================
+    static class EmbeddedStockfish {
+        private Process proc;
+        private BufferedReader reader;
+        private BufferedWriter writer;
+        boolean ready = false;
+
+        boolean start(Context ctx) {
+            try {
+                String libDir = ctx.getApplicationInfo().nativeLibraryDir;
+                File bin = new File(libDir, "libstockfish.so");
+                if (!bin.exists()) return false;
+                ProcessBuilder pb = new ProcessBuilder(bin.getAbsolutePath());
+                pb.redirectErrorStream(true);
+                proc = pb.start();
+                reader = new BufferedReader(new InputStreamReader(proc.getInputStream()));
+                writer = new BufferedWriter(new OutputStreamWriter(proc.getOutputStream()));
+                send("uci");
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.contains("uciok")) break;
+                }
+                send("setoption name Threads value 2");
+                send("setoption name Hash value 32");
+                send("setoption name MultiPV value 2");
+                send("isready");
+                while ((line = reader.readLine()) != null) {
+                    if (line.contains("readyok")) {
+                        ready = true;
+                        break;
+                    }
+                }
+                return ready;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        private void send(String cmd) throws Exception {
+            writer.write(cmd + "\n");
+            writer.flush();
+        }
+
+        static class Result {
+            String bestMove = "";
+            String altMove = "";
+            int cp = 0;
+            int mate = 0;
+            int depth = 0;
+        }
+
+        synchronized Result analyze(String fen, int moveTimeMs) {
+            if (!ready) return null;
+            Result res = new Result();
+            try {
+                send("position fen " + fen);
+                send("go movetime " + moveTimeMs);
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.startsWith("info ") && line.contains(" pv ")) {
+                        String[] parts = line.split("\\s+");
+                        int mpv = 1;
+                        for (int i = 0; i < parts.length - 1; i++) {
+                            if (parts[i].equals("multipv")) mpv = Integer.parseInt(parts[i + 1]);
+                            if (parts[i].equals("depth") && mpv == 1) res.depth = Integer.parseInt(parts[i + 1]);
+                            if (parts[i].equals("cp") && mpv == 1) {
+                                res.cp = Integer.parseInt(parts[i + 1]);
+                                res.mate = 0;
+                            }
+                            if (parts[i].equals("mate") && mpv == 1) {
+                                res.mate = Integer.parseInt(parts[i + 1]);
+                            }
+                            if (parts[i].equals("pv")) {
+                                if (mpv == 1) res.bestMove = parts[i + 1];
+                                else if (mpv == 2) res.altMove = parts[i + 1];
+                                break;
+                            }
+                        }
+                    } else if (line.startsWith("bestmove ")) {
+                        String[] p = line.split("\\s+");
+                        if (p.length > 1 && res.bestMove.isEmpty()) res.bestMove = p[1];
+                        break;
+                    }
+                }
+            } catch (Exception ignored) { }
+            return res;
+        }
+
+        void stop() {
+            try {
+                if (writer != null) send("quit");
+                if (proc != null) proc.destroy();
+            } catch (Exception ignored) { }
+        }
+    }
+
+    // =========================================================================
+    // ВИЗУАЛЬНЫЙ СЛОЙ ОТРИСОВКИ (СТРЕЛКИ, ПОДСВЕТКА, HUD, КАЛИБРОВКА)
+    // =========================================================================
     static class Arrow {
         float x1, y1, x2, y2, w, r;
-        int color;
         boolean knight;
         String label = "";
     }
 
-    static class Mark {
-        float x, y, r;
-        int color;
-        boolean fill;
-    }
-
-    static class Hud {
-        String title = "", sub = "", warn = "";
-        float win = -1;
-        List<String> chipT = new ArrayList<>();
-        List<Integer> chipC = new ArrayList<>();
-        List<String> lines = new ArrayList<>();
-    }
-
-    // --- СЛОЙ ОТРИСОВКИ ВИЗУАЛОВ ---
     static class ArrowView extends View {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         List<Arrow> arrows = new ArrayList<>();
-        List<Mark> marks = new ArrayList<>();
-        Hud hud;
-        float bx, by, bs = 100;
-        long hideAt, ttl = 8000;
-        volatile boolean vis;
+        float fromX = -1, fromY = -1, toX = -1, toY = -1;
+        String title = "", sub = "", infoLine = "";
+        float winPct = 50f;
+        float bx = 60, by = 450, bs = 115;
+        boolean calibrating = false;
+        volatile boolean hasData = false;
 
         ArrowView(Context c) {
             super(c);
             setLayerType(LAYER_TYPE_SOFTWARE, null);
         }
 
-        void hide() {
-            vis = false;
-            arrows = new ArrayList<>();
-            marks = new ArrayList<>();
-            hud = null;
+        void clear() {
+            hasData = false;
+            arrows.clear();
             invalidate();
-        }
-
-        void showStatus(String t, long ms) {
-            Hud h = new Hud();
-            h.warn = t;
-            hud = h;
-            arrows = new ArrayList<>();
-            marks = new ArrayList<>();
-            ttl = ms;
-            hideAt = System.currentTimeMillis() + ms;
-            vis = true;
-            invalidate();
-        }
-
-        void show(JSONObject j) {
-            try {
-                List<Arrow> al = new ArrayList<>();
-                JSONArray ja = j.optJSONArray("arrows");
-                if (ja != null) for (int i = 0; i < ja.length(); i++) {
-                    JSONObject o = ja.getJSONObject(i);
-                    Arrow a = new Arrow();
-                    a.x1 = (float) o.getDouble("x1");
-                    a.y1 = (float) o.getDouble("y1");
-                    a.x2 = (float) o.getDouble("x2");
-                    a.y2 = (float) o.getDouble("y2");
-                    a.w = (float) o.optDouble("w", 18);
-                    a.r = (float) o.optDouble("r", 40);
-                    a.color = Color.parseColor(o.optString("color", "#2ECC71"));
-                    a.knight = o.optBoolean("knight", false);
-                    a.label = o.optString("label", "");
-                    al.add(a);
-                }
-                List<Mark> ml = new ArrayList<>();
-                JSONArray ma = j.optJSONArray("marks");
-                if (ma != null) for (int i = 0; i < ma.length(); i++) {
-                    JSONObject o = ma.getJSONObject(i);
-                    Mark m = new Mark();
-                    m.x = (float) o.getDouble("x");
-                    m.y = (float) o.getDouble("y");
-                    m.r = (float) o.optDouble("r", 50);
-                    m.color = Color.parseColor(o.optString("color", "#E53935"));
-                    m.fill = o.optBoolean("fill", false);
-                    ml.add(m);
-                }
-                Hud hd = null;
-                JSONObject h = j.optJSONObject("hud");
-                if (h != null) {
-                    hd = new Hud();
-                    hd.title = h.optString("title", "");
-                    hd.sub = h.optString("sub", "");
-                    hd.warn = h.optString("warn", "");
-                    hd.win = (float) h.optDouble("win", -1);
-                    JSONArray ca = h.optJSONArray("chips");
-                    if (ca != null) for (int i = 0; i < ca.length(); i++) {
-                        JSONObject c = ca.getJSONObject(i);
-                        hd.chipT.add(c.optString("t", ""));
-                        hd.chipC.add(Color.parseColor(c.optString("c", "#546E7A")));
-                    }
-                    JSONArray la = h.optJSONArray("lines");
-                    if (la != null) for (int i = 0; i < la.length(); i++) hd.lines.add(la.getString(i));
-                }
-                JSONObject b = j.optJSONObject("board");
-                if (b != null) {
-                    bx = (float) b.optDouble("x", 0);
-                    by = (float) b.optDouble("y", 0);
-                    bs = (float) b.optDouble("s", 100);
-                }
-                arrows = al;
-                marks = ml;
-                hud = hd;
-                ttl = j.optLong("ttl", 8000);
-                hideAt = System.currentTimeMillis() + ttl;
-                vis = true;
-                invalidate();
-            } catch (Exception ignored) { }
         }
 
         int[] getThemeColors(int theme) {
-            // 0 = Изумруд, 1 = Киберпанк, 2 = Золото
             if (theme == 1) return new int[]{0xFF00F5D4, 0xFFFF007F, 0xFF9B5DE5};
             if (theme == 2) return new int[]{0xFFFFD166, 0xFF06D6A0, 0xFF118AB2};
             return new int[]{0xFF2ECC71, 0xFF3498DB, 0xFFF5A623};
@@ -251,13 +486,19 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onDraw(Canvas cv) {
-            if (!vis) return;
-            long now = System.currentTimeMillis();
-            if (now >= hideAt) {
-                hide();
+            SharedPreferences sp = getContext().getSharedPreferences("p", 0);
+            bx = sp.getFloat("bx", 60f);
+            by = sp.getFloat("by", 450f);
+            bs = sp.getFloat("bs", 115f);
+
+            // Режим визуальной калибровки сетки 8x8
+            if (calibrating) {
+                drawCalibrationGrid(cv);
                 return;
             }
-            SharedPreferences sp = getContext().getSharedPreferences("p", 0);
+
+            if (!hasData) return;
+
             boolean showHud = sp.getBoolean("hud", true);
             boolean showArrows = sp.getBoolean("arrows", true);
             boolean showAlt = sp.getBoolean("alt", true);
@@ -266,68 +507,73 @@ public class MainActivity extends Activity {
             boolean showEval = sp.getBoolean("evalbar", true);
             int alphaPct = sp.getInt("alpha", 90);
             float scaleW = sp.getInt("width", 100) / 100f;
-            int theme = sp.getInt("theme", 0);
-            int[] palette = getThemeColors(theme);
+            int[] palette = getThemeColors(sp.getInt("theme", 0));
 
-            float pulse = (float) (0.85 + 0.15 * Math.sin(now / 180.0));
-
-            if (showMarks) {
-                for (Mark m : marks) {
-                    int baseAlpha = (int) (255 * (alphaPct / 100f));
-                    if (m.fill) {
-                        p.setShader(null);
-                        p.setStyle(Paint.Style.FILL);
-                        int c = (m.color & 0x00FFFFFF) | ((int) (baseAlpha * 0.45f) << 24);
-                        p.setColor(c);
-                        RectF rf = new RectF(m.x - m.r * 0.92f, m.y - m.r * 0.92f, m.x + m.r * 0.92f, m.y + m.r * 0.92f);
-                        cv.drawRoundRect(rf, 18, 18, p);
-                    } else {
-                        p.setShader(null);
-                        p.setStyle(Paint.Style.STROKE);
-                        p.setStrokeWidth(Math.max(5, bs * 0.065f) * pulse);
-                        int c = (m.color & 0x00FFFFFF) | (baseAlpha << 24);
-                        p.setColor(c);
-                        if (showGlow) {
-                            p.setMaskFilter(new BlurMaskFilter(12, BlurMaskFilter.Blur.SOLID));
-                        }
-                        cv.drawCircle(m.x, m.y, m.r * pulse, p);
-                        p.setMaskFilter(null);
-                    }
-                }
+            if (showMarks && fromX > 0 && toX > 0) {
+                int baseAlpha = (int) (255 * (alphaPct / 100f));
+                p.setShader(null);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor((palette[0] & 0x00FFFFFF) | ((int) (baseAlpha * 0.35f) << 24));
+                float r = bs * 0.46f;
+                cv.drawRoundRect(new RectF(fromX - r, fromY - r, fromX + r, fromY + r), 16, 16, p);
+                p.setColor((palette[0] & 0x00FFFFFF) | ((int) (baseAlpha * 0.55f) << 24));
+                cv.drawRoundRect(new RectF(toX - r, toY - r, toX + r, toY + r), 16, 16, p);
             }
 
             if (showArrows) {
                 for (int i = arrows.size() - 1; i >= 0; i--) {
                     if (i > 0 && !showAlt) continue;
-                    int customColor = palette[Math.min(i, palette.length - 1)];
-                    drawArrow(cv, arrows.get(i), customColor, alphaPct, scaleW, showGlow);
+                    drawArrow(cv, arrows.get(i), palette[Math.min(i, palette.length - 1)], alphaPct, scaleW, showGlow);
                 }
             }
 
-            if (showEval && hud != null && hud.win >= 0 && bs > 20) {
-                drawEvalBar(cv, hud.win, alphaPct);
+            if (showEval && bs > 20) {
+                drawEvalBar(cv, winPct, alphaPct);
             }
 
-            if (showHud && hud != null) {
-                drawHud(cv, now, alphaPct, palette[0]);
+            if (showHud && !title.isEmpty()) {
+                drawHud(cv, alphaPct, palette[0]);
             }
-            postInvalidateDelayed(40);
         }
 
-        void drawEvalBar(Canvas cv, float winPct, int alphaPct) {
-            float barW = Math.max(12, bs * 0.14f);
+        void drawCalibrationGrid(Canvas cv) {
+            float size = bs * 8f;
+            p.setShader(null);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0x4400F5A0);
+            cv.drawRect(bx, by, bx + size, by + size, p);
+
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(3f);
+            p.setColor(0xFF00F5A0);
+            for (int i = 0; i <= 8; i++) {
+                float posX = bx + i * bs;
+                float posY = by + i * bs;
+                cv.drawLine(posX, by, posX, by + size, p);
+                cv.drawLine(bx, posY, bx + size, posY, p);
+            }
+            // Угловые маркеры для перетаскивания
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFFFF007F);
+            cv.drawCircle(bx, by, 26f, p);
+            p.setColor(0xFF00F5D4);
+            cv.drawCircle(bx + size, by + size, 26f, p);
+        }
+
+        void drawEvalBar(Canvas cv, float win, int alphaPct) {
+            float barW = Math.max(12, bs * 0.13f);
             float barH = bs * 8f;
-            float x = Math.max(6, bx - barW - 8);
+            float x = Math.max(4, bx - barW - 6);
             float y = by;
             int a = (int) (230 * (alphaPct / 100f));
 
             p.setShader(null);
             p.setStyle(Paint.Style.FILL);
-            p.setColor((a << 24) | 0x181A20);
+            p.setColor((a << 24) | 0x161922);
             cv.drawRoundRect(new RectF(x, y, x + barW, y + barH), barW / 2, barW / 2, p);
 
-            float fillH = barH * Math.max(0.04f, Math.min(0.96f, winPct / 100f));
-            p.setColor((a << 24) | 0xF0F4F8);
+            float fillH = barH * Math.max(0.05f, Math.min(0.95f, win / 100f));
+            p.setColor((a << 24) | 0xF4F7FA);
             cv.drawRoundRect(new RectF(x + 2, y + barH - fillH, x + barW - 2, y + barH - 2), barW / 2, barW / 2, p);
         }
 
@@ -349,8 +595,8 @@ public class MainActivity extends Activity {
             double l1 = Math.hypot(dx, dy);
             if (l0 < 1 || l1 < 1) return;
 
-            float sx = pts[0] + (float) (d0x / l0) * a.r * 0.45f;
-            float sy = pts[1] + (float) (d0y / l0) * a.r * 0.45f;
+            float sx = pts[0] + (float) (d0x / l0) * a.r * 0.42f;
+            float sy = pts[1] + (float) (d0y / l0) * a.r * 0.42f;
             float ux = (float) (dx / l1), uy = (float) (dy / l1);
             float tx = pts[n - 2], ty = pts[n - 1];
             float ex = tx - ux * hl * 0.85f, ey = ty - uy * hl * 0.85f;
@@ -373,18 +619,16 @@ public class MainActivity extends Activity {
             p.setStrokeJoin(Paint.Join.ROUND);
             p.setStrokeCap(Paint.Cap.ROUND);
 
-            // Неоновое свечение
             if (glow) {
                 glowPaint.setStyle(Paint.Style.STROKE);
                 glowPaint.setStrokeWidth(w + 14);
                 glowPaint.setColor((themeCol & 0x00FFFFFF) | ((int) (alphaByte * 0.5f) << 24));
-                glowPaint.setMaskFilter(new BlurMaskFilter(18, BlurMaskFilter.Blur.NORMAL));
+                glowPaint.setMaskFilter(new BlurMaskFilter(16, BlurMaskFilter.Blur.NORMAL));
                 cv.drawPath(body, glowPaint);
                 glowPaint.setStyle(Paint.Style.FILL);
                 cv.drawPath(head, glowPaint);
             }
 
-            // Тёмная контрастная подложка
             p.setShader(null);
             p.setMaskFilter(null);
             p.setStyle(Paint.Style.STROKE);
@@ -392,30 +636,26 @@ public class MainActivity extends Activity {
             p.setStrokeWidth(w + 8);
             cv.drawPath(body, p);
 
-            // Градиентное тело стрелки
-            LinearGradient grad = new LinearGradient(sx, sy, tx, ty, startCol, mainCol, Shader.TileMode.CLAMP);
-            p.setShader(grad);
+            p.setShader(new LinearGradient(sx, sy, tx, ty, startCol, mainCol, Shader.TileMode.CLAMP));
             p.setStrokeCap(Paint.Cap.BUTT);
             p.setStrokeWidth(w);
             cv.drawPath(body, p);
 
-            // Остриё
             p.setShader(null);
             p.setStyle(Paint.Style.FILL);
             p.setColor(mainCol);
             cv.drawPath(head, p);
 
-            // Бейдж процента победы у конца стрелки
-            if (a.label.length() > 0) {
+            if (!a.label.isEmpty()) {
                 float ts = bs * 0.21f;
                 p.setTextSize(ts);
                 p.setTypeface(Typeface.DEFAULT_BOLD);
                 p.setTextAlign(Paint.Align.CENTER);
                 float tw = p.measureText(a.label);
-                float cx = a.x2 + bs * 0.30f, cy = a.y2 - bs * 0.30f;
+                float cx = a.x2 + bs * 0.28f, cy = a.y2 - bs * 0.28f;
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(0xEE14171F);
-                RectF badge = new RectF(cx - tw / 2 - ts * 0.45f, cy - ts * 0.85f, cx + tw / 2 + ts * 0.45f, cy + ts * 0.35f);
+                RectF badge = new RectF(cx - tw / 2 - ts * 0.42f, cy - ts * 0.85f, cx + tw / 2 + ts * 0.42f, cy + ts * 0.35f);
                 cv.drawRoundRect(badge, ts * 0.5f, ts * 0.5f, p);
 
                 p.setStyle(Paint.Style.STROKE);
@@ -429,86 +669,11 @@ public class MainActivity extends Activity {
             }
         }
 
-        float text(Canvas cv, String t, float x, float cy, float iw, float sz, int col, boolean draw) {
-            p.setShader(null);
-            p.setStyle(Paint.Style.FILL);
-            p.setTypeface(Typeface.DEFAULT);
-            p.setTextAlign(Paint.Align.LEFT);
-            p.setTextSize(sz);
-            while (p.measureText(t) > iw && sz > 14) {
-                sz -= 1;
-                p.setTextSize(sz);
-            }
-            p.setColor(col);
-            cy += sz * 1.15f;
-            if (draw) cv.drawText(t, x, cy, p);
-            return cy + sz * 0.12f;
-        }
-
-        float layout(Canvas cv, float x, float y, float w, boolean draw, int accentCol) {
-            float ts = Math.max(26, bs * 0.29f), pad = ts * 0.48f, iw = w - 2 * pad;
-            float cy = y + pad;
-            if (hud.title.length() > 0) {
-                p.setShader(null);
-                p.setStyle(Paint.Style.FILL);
-                p.setTextAlign(Paint.Align.LEFT);
-                p.setTypeface(Typeface.DEFAULT_BOLD);
-                p.setTextSize(ts * 1.12f);
-                p.setColor(Color.WHITE);
-                cy += ts * 1.05f;
-                if (draw) cv.drawText(hud.title, x + pad, cy, p);
-                cy += ts * 0.14f;
-            }
-            if (hud.sub.length() > 0) cy = text(cv, hud.sub, x + pad, cy, iw, ts * 0.55f, 0xFFD8E0EA, draw);
-            if (hud.win >= 0) {
-                cy += ts * 0.18f;
-                float bh = ts * 0.28f;
-                if (draw) {
-                    p.setStyle(Paint.Style.FILL);
-                    p.setColor(0xFF0B0D12);
-                    cv.drawRoundRect(new RectF(x + pad, cy, x + pad + iw, cy + bh), bh / 2, bh / 2, p);
-                    p.setColor(accentCol);
-                    cv.drawRoundRect(new RectF(x + pad, cy, x + pad + iw * Math.max(0.03f, hud.win / 100f), cy + bh), bh / 2, bh / 2, p);
-                }
-                cy += bh + ts * 0.18f;
-            }
-            if (hud.chipT.size() > 0) {
-                p.setTypeface(Typeface.DEFAULT_BOLD);
-                p.setTextSize(ts * 0.44f);
-                float cx = x + pad, ch = ts * 0.62f;
-                for (int i = 0; i < hud.chipT.size(); i++) {
-                    String t = hud.chipT.get(i);
-                    float cw = p.measureText(t) + ts * 0.52f;
-                    if (cx + cw > x + pad + iw) {
-                        cx = x + pad;
-                        cy += ch + ts * 0.14f;
-                    }
-                    if (draw) {
-                        p.setStyle(Paint.Style.FILL);
-                        p.setColor(hud.chipC.get(i));
-                        cv.drawRoundRect(new RectF(cx, cy, cx + cw, cy + ch), ch / 2, ch / 2, p);
-                        p.setColor(Color.WHITE);
-                        p.setTextAlign(Paint.Align.CENTER);
-                        cv.drawText(t, cx + cw / 2, cy + ch * 0.70f, p);
-                        p.setTextAlign(Paint.Align.LEFT);
-                    }
-                    cx += cw + ts * 0.16f;
-                }
-                cy += ch + ts * 0.14f;
-            }
-            for (String s : hud.lines) cy = text(cv, s, x + pad, cy, iw, ts * 0.49f, 0xFFAAB4C2, draw);
-            if (hud.warn.length() > 0) cy = text(cv, hud.warn, x + pad, cy, iw, ts * 0.52f, 0xFFFF6B6B, draw);
-            return cy + pad + 10;
-        }
-
-        void drawHud(Canvas cv, long now, int alphaPct, int accentCol) {
-            float w = Math.min(bs * 8, getWidth() - 24);
+        void drawHud(Canvas cv, int alphaPct, int accentCol) {
+            float w = Math.min(bs * 8f, getWidth() - 24);
             float x = Math.max(12, Math.min(bx, getWidth() - w - 12));
-            float h = layout(null, x, 0, w, false, accentCol);
-            float y;
-            if (by - h - 14 >= 36) y = by - h - 14;
-            else if (by + bs * 8 + 14 + h <= getHeight() - 12) y = by + bs * 8 + 14;
-            else y = 36;
+            float h = 155f;
+            float y = (by - h - 14 >= 36) ? (by - h - 14) : (by + bs * 8f + 14);
 
             int bgAlpha = (int) (235 * (alphaPct / 100f));
             RectF card = new RectF(x, y, x + w, y + h);
@@ -516,54 +681,49 @@ public class MainActivity extends Activity {
             p.setShader(null);
             p.setStyle(Paint.Style.FILL);
             p.setColor((bgAlpha << 24) | 0x13161F);
-            cv.drawRoundRect(card, 32, 32, p);
+            cv.drawRoundRect(card, 28, 28, p);
 
-            // Неоновая рамка HUD
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(3f);
-            p.setColor((accentCol & 0x00FFFFFF) | ((int) (bgAlpha * 0.65f) << 24));
-            cv.drawRoundRect(card, 32, 32, p);
+            p.setColor((accentCol & 0x00FFFFFF) | ((int) (bgAlpha * 0.7f) << 24));
+            cv.drawRoundRect(card, 28, 28, p);
 
-            layout(cv, x, y, w, true, accentCol);
-
-            // Прогресс-бар оставшегося времени
-            float fr = Math.max(0f, Math.min(1f, (hideAt - now) / (float) ttl));
             p.setStyle(Paint.Style.FILL);
-            p.setColor(accentCol);
-            cv.drawRoundRect(new RectF(x + 20, y + h - 11, x + 20 + (w - 40) * fr, y + h - 5), 3, 3, p);
+            p.setTextAlign(Paint.Align.LEFT);
+            p.setTypeface(Typeface.DEFAULT_BOLD);
+            p.setTextSize(34f);
+            p.setColor(Color.WHITE);
+            cv.drawText(title, x + 28, y + 48, p);
+
+            p.setTypeface(Typeface.DEFAULT);
+            p.setTextSize(25f);
+            p.setColor(0xFF00F5A0);
+            cv.drawText(sub, x + 28, y + 88, p);
+
+            p.setColor(0xFFB0BAC8);
+            cv.drawText(infoLine, x + 28, y + 126, p);
         }
     }
 
-    // --- ЛОВУШКА КАСАНИЙ ---
-    static class Watch extends View {
-        final ArrowView av;
-
-        Watch(Context c, ArrowView a) {
-            super(c);
-            av = a;
-        }
-
-        @Override
-        public boolean onTouchEvent(MotionEvent e) {
-            if (e.getAction() == MotionEvent.ACTION_OUTSIDE
-                    && getContext().getSharedPreferences("p", 0).getBoolean("touch", true)) {
-                av.hide();
-            }
-            return false;
-        }
-    }
-
-    // --- СЛУЖБА С ПЛАВАЮЩИМ МОД-МЕНЮ И СЕРВЕРОМ ---
+    // =========================================================================
+    // СЛУЖБА: MEDIA PROJECTION + STOCKFISH + ПЛАВАЮЩЕЕ МОД-МЕНЮ
+    // =========================================================================
     public static class OverlayService extends Service {
         WindowManager wm;
-        ArrowView view;
-        Watch watch;
+        ArrowView arrowView;
         View floatBtn;
         View menuPanel;
+        View calibTouchLayer;
         WindowManager.LayoutParams btnParams;
-        WindowManager.LayoutParams menuParams;
-        ServerSocket srv;
         boolean menuOpen = false;
+
+        MediaProjection projection;
+        VirtualDisplay virtualDisplay;
+        ImageReader imageReader;
+        EmbeddedStockfish engine;
+        BoardTracker tracker;
+        Handler handler;
+        volatile boolean running = false;
 
         @Override
         public IBinder onBind(Intent i) {
@@ -571,21 +731,25 @@ public class MainActivity extends Activity {
         }
 
         @Override
-        public int onStartCommand(Intent i, int flags, int id) {
-            if (view == null) {
+        public int onStartCommand(Intent intent, int flags, int id) {
+            if (arrowView == null) {
                 NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
                 if (Build.VERSION.SDK_INT >= 26) {
-                    nm.createNotificationChannel(new NotificationChannel("o", "Оверлей", NotificationManager.IMPORTANCE_LOW));
+                    nm.createNotificationChannel(new NotificationChannel("o", "Chess Standalone", NotificationManager.IMPORTANCE_LOW));
                 }
                 Notification.Builder nb = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, "o") : new Notification.Builder(this);
-                nb.setContentTitle("Chess Arrow Mod Menu активен").setSmallIcon(android.R.drawable.ic_menu_compass);
-                startForeground(1, nb.build());
+                nb.setContentTitle("Chess Arrow Standalone активен").setSmallIcon(android.R.drawable.ic_menu_compass);
+
+                if (Build.VERSION.SDK_INT >= 29) {
+                    startForeground(1, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+                } else {
+                    startForeground(1, nb.build());
+                }
 
                 wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
                 int type = Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE;
 
-                // 1. Полноэкранный слой стрелок
-                view = new ArrowView(this);
+                arrowView = new ArrowView(this);
                 WindowManager.LayoutParams p = new WindowManager.LayoutParams(
                         WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, type,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -595,28 +759,175 @@ public class MainActivity extends Activity {
                 if (Build.VERSION.SDK_INT >= 28) {
                     p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                 }
-                wm.addView(view, p);
+                wm.addView(arrowView, p);
 
-                // 2. Детектор касаний экрана
-                watch = new Watch(this, view);
-                WindowManager.LayoutParams q = new WindowManager.LayoutParams(1, 1, type,
-                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                                | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH, PixelFormat.TRANSLUCENT);
-                q.gravity = Gravity.TOP | Gravity.LEFT;
-                wm.addView(watch, q);
-
-                // 3. Плавающая иконка мод-меню
                 setupFloatingMenu(type);
 
-                startServer();
+                tracker = new BoardTracker();
+                tracker.whiteBottom = getSharedPreferences("p", 0).getBoolean("whiteBottom", true);
+                engine = new EmbeddedStockfish();
+                handler = new Handler(Looper.getMainLooper());
+                running = true;
+
+                new Thread(() -> {
+                    boolean ok = engine.start(this);
+                    handler.post(() -> {
+                        if (!ok) {
+                            Toast.makeText(this, "Stockfish не найден в APK (проверь сборку)", Toast.LENGTH_LONG).show();
+                        } else {
+                            runAnalysis(); // Первичный расчёт стартовой позиции
+                        }
+                    });
+                }).start();
+            }
+
+            if (intent != null && intent.hasExtra("data") && projection == null) {
+                int code = intent.getIntExtra("code", Activity.RESULT_CANCELED);
+                Intent data = intent.getParcelableExtra("data");
+                MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+                projection = mpm.getMediaProjection(code, data);
+                startScreenCaptureLoop();
             }
             return START_STICKY;
         }
 
+        private void startScreenCaptureLoop() {
+            DisplayMetrics dm = new DisplayMetrics();
+            wm.getDefaultDisplay().getRealMetrics(dm);
+            int width = dm.widthPixels;
+            int height = dm.heightPixels;
+            int dpi = dm.densityDpi;
+
+            imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+            virtualDisplay = projection.createVirtualDisplay(
+                    "ChessCapture", width, height, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    imageReader.getSurface(), null, null);
+
+            new Thread(() -> {
+                while (running) {
+                    try {
+                        Thread.sleep(750);
+                        if (arrowView != null && arrowView.calibrating) continue;
+                        Image img = imageReader.acquireLatestImage();
+                        if (img == null) continue;
+                        Bitmap bmp = imageToBitmap(img);
+                        img.close();
+                        if (bmp != null) {
+                            SharedPreferences sp = getSharedPreferences("p", 0);
+                            float bx = sp.getFloat("bx", 60f);
+                            float by = sp.getFloat("by", 450f);
+                            float bs = sp.getFloat("bs", 115f);
+                            boolean changed = tracker.updateFromBitmap(bmp, bx, by, bs);
+                            bmp.recycle();
+                            if (changed) {
+                                runAnalysis();
+                            }
+                        }
+                    } catch (Exception ignored) { }
+                }
+            }).start();
+        }
+
+        private Bitmap imageToBitmap(Image image) {
+            Image.Plane[] planes = image.getPlanes();
+            ByteBuffer buffer = planes[0].getBuffer();
+            int pixelStride = planes[0].getPixelStride();
+            int rowStride = planes[0].getRowStride();
+            int rowPadding = rowStride - pixelStride * image.getWidth();
+            Bitmap bmp = Bitmap.createBitmap(
+                    image.getWidth() + rowPadding / pixelStride,
+                    image.getHeight(), Bitmap.Config.ARGB_8888);
+            bmp.copyPixelsFromBuffer(buffer);
+            return bmp;
+        }
+
+        private void runAnalysis() {
+            if (engine == null || !engine.ready) return;
+            new Thread(() -> {
+                String fen = tracker.toFen();
+                EmbeddedStockfish.Result res = engine.analyze(fen, 650);
+                if (res == null || res.bestMove.length() < 4) return;
+                handler.post(() -> showMoveOnOverlay(res));
+            }).start();
+        }
+
+        private float[] sqCenter(String sq, float bx, float by, float bs, boolean whiteBottom) {
+            int f = sq.charAt(0) - 'a';
+            int r = sq.charAt(1) - '1';
+            int col = whiteBottom ? f : (7 - f);
+            int row = whiteBottom ? (7 - r) : r;
+            return new float[]{bx + (col + 0.5f) * bs, by + (row + 0.5f) * bs};
+        }
+
+        private void showMoveOnOverlay(EmbeddedStockfish.Result res) {
+            if (arrowView == null) return;
+            SharedPreferences sp = getSharedPreferences("p", 0);
+            float bx = sp.getFloat("bx", 60f);
+            float by = sp.getFloat("by", 450f);
+            float bs = sp.getFloat("bs", 115f);
+            boolean wb = tracker.whiteBottom;
+
+            String m1 = res.bestMove;
+            float[] p1 = sqCenter(m1.substring(0, 2), bx, by, bs, wb);
+            float[] p2 = sqCenter(m1.substring(2, 4), bx, by, bs, wb);
+
+            int fromR = 8 - (m1.charAt(1) - '0');
+            int fromC = m1.charAt(0) - 'a';
+            char piece = (fromR >= 0 && fromR < 8 && fromC >= 0 && fromC < 8) ? tracker.grid[fromR][fromC] : 'P';
+            boolean isKnight = Character.toUpperCase(piece) == 'N';
+
+            double win = 50.0 + 50.0 * (2.0 / (1.0 + Math.exp(-0.00368 * Math.max(-1500, Math.min(1500, res.cp)))) - 1.0);
+            if (res.mate > 0) win = 99.0;
+            else if (res.mate < 0) win = 1.0;
+
+            List<Arrow> list = new ArrayList<>();
+            Arrow mainArrow = new Arrow();
+            mainArrow.x1 = p1[0];
+            mainArrow.y1 = p1[1];
+            mainArrow.x2 = p2[0];
+            mainArrow.y2 = p2[1];
+            mainArrow.w = bs * 0.17f;
+            mainArrow.r = bs * 0.42f;
+            mainArrow.knight = isKnight;
+            mainArrow.label = Math.round(win) + "%";
+            list.add(mainArrow);
+
+            if (res.altMove.length() >= 4) {
+                String m2 = res.altMove;
+                float[] a1 = sqCenter(m2.substring(0, 2), bx, by, bs, wb);
+                float[] a2 = sqCenter(m2.substring(2, 4), bx, by, bs, wb);
+                Arrow altArrow = new Arrow();
+                altArrow.x1 = a1[0];
+                altArrow.y1 = a1[1];
+                altArrow.x2 = a2[0];
+                altArrow.y2 = a2[1];
+                altArrow.w = bs * 0.11f;
+                altArrow.r = bs * 0.42f;
+                altArrow.label = "";
+                list.add(altArrow);
+            }
+
+            arrowView.arrows = list;
+            arrowView.fromX = p1[0];
+            arrowView.fromY = p1[1];
+            arrowView.toX = p2[0];
+            arrowView.toY = p2[1];
+            arrowView.winPct = (float) win;
+            arrowView.title = "Лучший ход: " + m1.substring(0, 2) + " → " + m1.substring(2, 4);
+            String evalStr = res.mate != 0 ? ("Мат в " + Math.abs(res.mate)) : String.format(Locale.US, "%+.2f", res.cp / 100.0);
+            arrowView.sub = "Оценка: " + evalStr + " · Шанс победы: " + Math.round(win) + "%";
+            arrowView.infoLine = "Глубина " + res.depth + (res.altMove.isEmpty() ? "" : (" · Запасной: " + res.altMove));
+            arrowView.hasData = true;
+            arrowView.invalidate();
+        }
+
+        // =====================================================================
+        // ПЛАВАЮЩЕЕ МОД-МЕНЮ И ИНТЕРАКТИВНАЯ КАЛИБРОВКА СЕТКИ
+        // =====================================================================
         private void setupFloatingMenu(int type) {
             final SharedPreferences sp = getSharedPreferences("p", 0);
 
-            // Кнопка ♟
             TextView icon = new TextView(this);
             icon.setText("♟");
             icon.setTextSize(22);
@@ -683,31 +994,29 @@ public class MainActivity extends Activity {
 
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(36, 32, 36, 32);
+            card.setPadding(36, 30, 36, 30);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(0xF212151E);
+            bg.setColor(0xF412151E);
             bg.setCornerRadius(36);
             bg.setStroke(3, 0xFF00F5A0);
             card.setBackground(bg);
 
-            // Заголовок + кнопка закрытия
             LinearLayout header = new LinearLayout(this);
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
 
             TextView title = new TextView(this);
-            title.setText("CHESS MOD // VISUALS");
+            title.setText("CHESS MOD // STANDALONE");
             title.setTextColor(0xFF00F5A0);
             title.setTextSize(15);
             title.setTypeface(Typeface.DEFAULT_BOLD);
-            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            title.setLayoutParams(tLp);
+            title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             header.addView(title);
 
             TextView close = new TextView(this);
             close.setText("✕");
             close.setTextColor(0xFFFF6B6B);
-            close.setTextSize(18);
+            close.setTextSize(19);
             close.setPadding(20, 4, 8, 4);
             close.setOnClickListener(v -> toggleMenu(type, sp));
             header.addView(close);
@@ -716,32 +1025,49 @@ public class MainActivity extends Activity {
             ScrollView sv = new ScrollView(this);
             LinearLayout list = new LinearLayout(this);
             list.setOrientation(LinearLayout.VERTICAL);
-            list.setPadding(0, 16, 0, 8);
+            list.setPadding(0, 14, 0, 8);
             sv.addView(list);
 
+            // Кнопки управления партией и калибровкой
+            list.addView(menuActionBtn("🎯 Калибровать сетку доски", 0xFF00C875, 0xFF09120D, v -> {
+                toggleMenu(type, sp);
+                startCalibrationOverlay(type, sp);
+            }));
+
+            list.addView(menuActionBtn("🔄 Новая партия (сброс позиции)", 0xFF252B3B, 0xFFFFFFFF, v -> {
+                tracker.resetStart();
+                runAnalysis();
+                Toast.makeText(this, "Позиция сброшена в начальную", Toast.LENGTH_SHORT).show();
+            }));
+
+            Switch sideSw = new Switch(this);
+            sideSw.setText("Я играю белыми (снизу)");
+            sideSw.setTextColor(0xFFE2E8F0);
+            sideSw.setTextSize(13);
+            sideSw.setPadding(0, 10, 0, 10);
+            sideSw.setChecked(sp.getBoolean("whiteBottom", true));
+            sideSw.setOnCheckedChangeListener((b, on) -> {
+                sp.edit().putBoolean("whiteBottom", on).apply();
+                tracker.whiteBottom = on;
+                tracker.hasPrev = false;
+                runAnalysis();
+            });
+            list.addView(sideSw);
+
             addSwitch(list, sp, "arrows", "Стрелки лучших ходов", true);
-            addSwitch(list, sp, "alt", "Запасные варианты (2 и 3)", true);
+            addSwitch(list, sp, "alt", "Запасной ход (2-я стрелка)", true);
             addSwitch(list, sp, "glow", "Неоновое свечение (Glow)", true);
-            addSwitch(list, sp, "marks", "Пульсирующие кольца угроз", true);
-            addSwitch(list, sp, "evalbar", "Полоска оценки сбоку доски", true);
-            addSwitch(list, sp, "hud", "HUD-панель с тактикой", true);
-            addSwitch(list, sp, "touch", "Скрывать при касании", true);
+            addSwitch(list, sp, "marks", "Подсветка клеток хода", true);
+            addSwitch(list, sp, "evalbar", "Полоска оценки сбоку", true);
+            addSwitch(list, sp, "hud", "HUD-панель оценки", true);
 
-            // Слайдер прозрачности
-            addSlider(list, sp, "alpha", "Прозрачность визуалов", 25, 100, 90);
-            // Слайдер толщины стрелок
-            addSlider(list, sp, "width", "Толщина стрелок (%)", 50, 160, 100);
+            addSlider(list, sp, "alpha", "Прозрачность", 30, 100, 90);
+            addSlider(list, sp, "width", "Толщина стрелок", 50, 160, 100);
 
-            // Выбор цветовой темы
-            TextView themeLbl = new TextView(this);
-            themeLbl.setText("Цветовая тема:");
-            themeLbl.setTextColor(0xFFD0D8E8);
-            themeLbl.setTextSize(13);
-            themeLbl.setPadding(0, 18, 0, 10);
-            list.addView(themeLbl);
-
+            // Темы
             LinearLayout themes = new LinearLayout(this);
             themes.setOrientation(LinearLayout.HORIZONTAL);
+            themes.setPadding(0, 16, 0, 8);
             String[] names = {"Изумруд", "Киберпанк", "Золото"};
             int[] cols = {0xFF2ECC71, 0xFF00F5D4, 0xFFFFD166};
             for (int idx = 0; idx < 3; idx++) {
@@ -754,49 +1080,124 @@ public class MainActivity extends Activity {
                 tb.setTypeface(Typeface.DEFAULT_BOLD);
                 GradientDrawable tbg = new GradientDrawable();
                 tbg.setColor(cols[idx]);
-                tbg.setCornerRadius(20);
+                tbg.setCornerRadius(18);
                 tb.setBackground(tbg);
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                blp.setMargins(6, 0, 6, 0);
+                blp.setMargins(5, 0, 5, 0);
                 tb.setLayoutParams(blp);
                 tb.setOnClickListener(v -> {
                     sp.edit().putInt("theme", tIdx).apply();
-                    if (view != null) view.invalidate();
+                    if (arrowView != null) arrowView.invalidate();
                 });
                 themes.addView(tb);
             }
             list.addView(themes);
 
-            // Кнопка очистки экрана
-            Button clearBtn = new Button(this);
-            clearBtn.setText("Очистить экран");
-            clearBtn.setTextSize(12);
-            clearBtn.setAllCaps(false);
-            clearBtn.setTextColor(0xFFFFFFFF);
-            GradientDrawable cbg = new GradientDrawable();
-            cbg.setColor(0xFF252A38);
-            cbg.setCornerRadius(20);
-            clearBtn.setBackground(cbg);
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            clp.setMargins(0, 20, 0, 0);
-            clearBtn.setLayoutParams(clp);
-            clearBtn.setOnClickListener(v -> {
-                if (view != null) view.hide();
-            });
-            list.addView(clearBtn);
-
             card.addView(sv);
             menuPanel = card;
 
-            int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.78);
-            menuParams = new WindowManager.LayoutParams(
+            int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.80);
+            WindowManager.LayoutParams mp = new WindowManager.LayoutParams(
                     width, WindowManager.LayoutParams.WRAP_CONTENT, type,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                     PixelFormat.TRANSLUCENT);
-            menuParams.gravity = Gravity.CENTER;
-            wm.addView(menuPanel, menuParams);
+            mp.gravity = Gravity.CENTER;
+            wm.addView(menuPanel, mp);
             menuOpen = true;
+        }
+
+        private Button menuActionBtn(String text, int bg, int fg, View.OnClickListener l) {
+            Button b = new Button(this);
+            b.setText(text);
+            b.setTextSize(12);
+            b.setAllCaps(false);
+            b.setTextColor(fg);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            GradientDrawable gd = new GradientDrawable();
+            gd.setColor(bg);
+            gd.setCornerRadius(20);
+            b.setBackground(gd);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 8, 0, 8);
+            b.setLayoutParams(lp);
+            b.setOnClickListener(l);
+            return b;
+        }
+
+        // Интерактивное перетаскивание углов сетки 8x8 прямо поверх доски
+        private void startCalibrationOverlay(int type, SharedPreferences sp) {
+            arrowView.calibrating = true;
+            arrowView.invalidate();
+
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            box.setPadding(32, 32, 32, 80);
+
+            TextView hint = new TextView(this);
+            hint.setText("Тяни розовый угол (верх-лево) и бирюзовый угол (низ-право), чтобы совместить сетку 8×8 с доской");
+            hint.setTextColor(Color.WHITE);
+            hint.setBackgroundColor(0xCC12151E);
+            hint.setPadding(24, 16, 24, 16);
+            hint.setTextSize(13);
+            box.addView(hint);
+
+            Button done = menuActionBtn("✔ ГОТОВО", 0xFF00F5A0, 0xFF09120D, v -> {
+                arrowView.calibrating = false;
+                arrowView.invalidate();
+                if (calibTouchLayer != null) {
+                    wm.removeView(calibTouchLayer);
+                    calibTouchLayer = null;
+                }
+                tracker.hasPrev = false;
+                runAnalysis();
+            });
+            box.addView(done);
+
+            box.setOnTouchListener(new View.OnTouchListener() {
+                int mode = 0; // 1 = top-left, 2 = bottom-right
+
+                @Override
+                public boolean onTouch(View v, MotionEvent e) {
+                    float x = e.getRawX();
+                    float y = e.getRawY();
+                    float bx = sp.getFloat("bx", 60f);
+                    float by = sp.getFloat("by", 450f);
+                    float bs = sp.getFloat("bs", 115f);
+                    float ex = bx + bs * 8f;
+                    float ey = by + bs * 8f;
+
+                    if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                        double d1 = Math.hypot(x - bx, y - by);
+                        double d2 = Math.hypot(x - ex, y - ey);
+                        if (d1 < 120) mode = 1;
+                        else if (d2 < 120) mode = 2;
+                        else mode = 0;
+                        return mode != 0;
+                    } else if (e.getAction() == MotionEvent.ACTION_MOVE && mode != 0) {
+                        if (mode == 1) {
+                            float newSize = Math.max(240f, ex - x);
+                            float newBs = newSize / 8f;
+                            sp.edit().putFloat("bx", x).putFloat("by", y).putFloat("bs", newBs).apply();
+                        } else if (mode == 2) {
+                            float newSize = Math.max(240f, x - bx);
+                            float newBs = newSize / 8f;
+                            sp.edit().putFloat("bs", newBs).apply();
+                        }
+                        arrowView.invalidate();
+                        return true;
+                    }
+                    return false;
+                }
+            });
+
+            calibTouchLayer = box;
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, type,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+            wm.addView(calibTouchLayer, lp);
         }
 
         private void addSwitch(LinearLayout parent, SharedPreferences sp, String key, String label, boolean def) {
@@ -804,11 +1205,11 @@ public class MainActivity extends Activity {
             sw.setText(label);
             sw.setTextColor(0xFFE2E8F0);
             sw.setTextSize(13);
-            sw.setPadding(0, 10, 0, 10);
+            sw.setPadding(0, 8, 0, 8);
             sw.setChecked(sp.getBoolean(key, def));
             sw.setOnCheckedChangeListener((b, on) -> {
                 sp.edit().putBoolean(key, on).apply();
-                if (view != null) view.invalidate();
+                if (arrowView != null) arrowView.invalidate();
             });
             parent.addView(sw);
         }
@@ -819,7 +1220,7 @@ public class MainActivity extends Activity {
             tv.setText(title + ": " + cur + "%");
             tv.setTextColor(0xFFD0D8E8);
             tv.setTextSize(12);
-            tv.setPadding(0, 14, 0, 4);
+            tv.setPadding(0, 12, 0, 4);
             parent.addView(tv);
 
             SeekBar sb = new SeekBar(this);
@@ -831,7 +1232,7 @@ public class MainActivity extends Activity {
                     int val = min + progress;
                     tv.setText(title + ": " + val + "%");
                     sp.edit().putInt(key, val).apply();
-                    if (view != null) view.invalidate();
+                    if (arrowView != null) arrowView.invalidate();
                 }
                 @Override public void onStartTrackingTouch(SeekBar seekBar) {}
                 @Override public void onStopTrackingTouch(SeekBar seekBar) {}
@@ -841,76 +1242,16 @@ public class MainActivity extends Activity {
 
         @Override
         public void onDestroy() {
-            try { if (srv != null) srv.close(); } catch (Exception ignored) { }
-            try { if (view != null) wm.removeView(view); } catch (Exception ignored) { }
-            try { if (watch != null) wm.removeView(watch); } catch (Exception ignored) { }
+            running = false;
+            try { if (engine != null) engine.stop(); } catch (Exception ignored) { }
+            try { if (virtualDisplay != null) virtualDisplay.release(); } catch (Exception ignored) { }
+            try { if (imageReader != null) imageReader.close(); } catch (Exception ignored) { }
+            try { if (projection != null) projection.stop(); } catch (Exception ignored) { }
+            try { if (arrowView != null) wm.removeView(arrowView); } catch (Exception ignored) { }
             try { if (floatBtn != null) wm.removeView(floatBtn); } catch (Exception ignored) { }
             try { if (menuPanel != null) wm.removeView(menuPanel); } catch (Exception ignored) { }
-            view = null;
-            watch = null;
-            floatBtn = null;
-            menuPanel = null;
+            try { if (calibTouchLayer != null) wm.removeView(calibTouchLayer); } catch (Exception ignored) { }
             super.onDestroy();
-        }
-
-        void startServer() {
-            new Thread(() -> {
-                try {
-                    srv = new ServerSocket(8765, 5, InetAddress.getByName("127.0.0.1"));
-                    while (true) handle(srv.accept());
-                } catch (Exception ignored) { }
-            }).start();
-        }
-
-        void handle(Socket s) {
-            try {
-                s.setSoTimeout(3000);
-                InputStream in = s.getInputStream();
-                StringBuilder sb = new StringBuilder();
-                int c;
-                while ((c = in.read()) >= 0) {
-                    sb.append((char) c);
-                    int n = sb.length();
-                    if (n >= 4 && sb.charAt(n - 1) == '\n' && sb.charAt(n - 2) == '\r' && sb.charAt(n - 3) == '\n' && sb.charAt(n - 4) == '\r') break;
-                }
-                String head = sb.toString();
-                String path = head.split(" ")[1];
-                Matcher m = Pattern.compile("(?i)content-length:\\s*(\\d+)").matcher(head);
-                int len = m.find() ? Integer.parseInt(m.group(1)) : 0;
-                byte[] body = new byte[len];
-                int r = 0;
-                while (r < len) {
-                    int n = in.read(body, r, len - r);
-                    if (n < 0) break;
-                    r += n;
-                }
-                String text = new String(body, "UTF-8");
-                final ArrowView v = view;
-                String resp = "ok";
-                if (v != null) {
-                    if (path.startsWith("/clear")) {
-                        v.post(() -> v.hide());
-                    } else if (path.startsWith("/state")) {
-                        resp = "{\"v\":" + v.vis + "}";
-                    } else if (path.startsWith("/status")) {
-                        JSONObject j = new JSONObject(text);
-                        final String st = j.optString("text", "");
-                        final long ms = j.optLong("ttl", 2500);
-                        v.post(() -> v.showStatus(st, ms));
-                    } else if (path.startsWith("/arrow")) {
-                        final JSONObject j = new JSONObject(text);
-                        v.post(() -> v.show(j));
-                    }
-                }
-                byte[] rb = resp.getBytes("UTF-8");
-                OutputStream out = s.getOutputStream();
-                out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + rb.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
-                out.write(rb);
-                out.flush();
-            } catch (Exception ignored) {
-            } finally {
-                try { s.close(); } catch (Exception ignored) { }
-            }
         }
     }
 }
