@@ -17,15 +17,21 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Download Stockfish Android arm64 binary
+      - name: Compile Stockfish for Android arm64-v8a via NDK
         run: |
-          mkdir -p app/src/main/jniLibs/arm64-v8a
-          curl -L -o sf.tar "https://github.com/official-stockfish/Stockfish/releases/latest/download/stockfish-android-armv8.tar" || true
-          if [ -s sf.tar ]; then
-            tar -xf sf.tar
-            find . -name "stockfish-android-armv8*" -type f -exec cp {} app/src/main/jniLibs/arm64-v8a/libstockfish.so \;
-            chmod +x app/src/main/jniLibs/arm64-v8a/libstockfish.so
+          NDK_BIN=$(find "$ANDROID_HOME/ndk" -maxdepth 4 -name "aarch64-linux-android*-clang++" | sort -V | tail -n 1)
+          if [ -z "$NDK_BIN" ]; then
+            echo "Android NDK clang++ not found!"
+            exit 1
           fi
+          echo "Using NDK compiler: $NDK_BIN"
+          git clone --depth 1 https://github.com/official-stockfish/Stockfish.git /tmp/sf
+          cd /tmp/sf/src
+          make -j$(nproc) build ARCH=armv8 CXX="$NDK_BIN" LDFLAGS="-static-libstdc++"
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          cp stockfish "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
+          chmod +x "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
+          file "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
