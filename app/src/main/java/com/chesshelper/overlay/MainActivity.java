@@ -54,7 +54,6 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -73,21 +72,17 @@ public class MainActivity extends Activity {
         sv.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("CHESS ARROW // STANDALONE v4");
+        title.setText("CHESS ARROW // MOD MENU v4.1");
         title.setTextColor(0xFF00F5A0);
         title.setTextSize(21);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("Полностью автономный режим без Termux и Python:\n"
-                + "• Встроенный захват экрана (MediaProjection)\n"
-                + "• Встроенный движок Stockfish внутри APK\n"
-                + "• Плавающее мод-меню с калибровкой доски\n\n"
-                + "Инструкция:\n"
-                + "1. Выдай разрешение поверх окон.\n"
-                + "2. Нажми «Запустить автономный оверлей» и разреши запись экрана.\n"
-                + "3. В игре открой мод-меню (♟) → «Калибровка доски» и наведи сетку на 8×8 клеток.");
+        sub.setText("Автономный оверлей со встроенным Stockfish:\n\n"
+                + "1. Нажми «1. Разрешить поверх окон» и включи тумблер.\n"
+                + "2. Нажми «2. Запустить мод-меню» и разреши запись экрана («Начать»).\n"
+                + "3. Слева сверху появится кнопка ♟ — нажми её в игре и выбери «Калибровать сетку доски».");
         sub.setTextColor(0xFFB8C2D4);
         sub.setTextSize(14);
         sub.setPadding(0, 20, 0, 36);
@@ -96,9 +91,9 @@ public class MainActivity extends Activity {
         root.addView(styledBtn("1. РАЗРЕШИТЬ ПОВЕРХ ОКОН", 0xFF1F2430, 0xFFFFFFFF, v ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())))));
 
-        root.addView(styledBtn("2. ЗАПУСТИТЬ АВТОНОМНЫЙ ОВЕРЛЕЙ", 0xFF00C875, 0xFF09120D, v -> {
+        root.addView(styledBtn("2. ЗАПУСТИТЬ МОД-МЕНЮ", 0xFF00C875, 0xFF09120D, v -> {
             if (!Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "Сначала разреши показ поверх окон", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Сначала разреши показ поверх окон!", Toast.LENGTH_LONG).show();
                 return;
             }
             if (Build.VERSION.SDK_INT >= 33) {
@@ -106,6 +101,15 @@ public class MainActivity extends Activity {
             }
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
             startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+        }));
+
+        root.addView(styledBtn("ЗАПУСТИТЬ ТОЛЬКО МЕНЮ (БЕЗ ЗАХВАТА)", 0xFF232938, 0xFF00F5D4, v -> {
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Сначала разреши показ поверх окон!", Toast.LENGTH_LONG).show();
+                return;
+            }
+            Intent svc = new Intent(this, OverlayService.class);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
         }));
 
         root.addView(styledBtn("ОСТАНОВИТЬ ОВЕРЛЕЙ", 0xFF2A181C, 0xFFFF6B6B, v -> {
@@ -119,12 +123,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_CAPTURE && resultCode == RESULT_OK && data != null) {
+        if (requestCode == REQ_CAPTURE) {
             Intent svc = new Intent(this, OverlayService.class);
-            svc.putExtra("code", resultCode);
-            svc.putExtra("data", data);
+            if (resultCode == RESULT_OK && data != null) {
+                svc.putExtra("code", resultCode);
+                svc.putExtra("data", data);
+            } else {
+                Toast.makeText(this, "Захват экрана отклонён — запускаю визуальное меню", Toast.LENGTH_SHORT).show();
+            }
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
-            Toast.makeText(this, "Автономный режим запущен!", Toast.LENGTH_SHORT).show();
             moveTaskToBack(true);
         }
     }
@@ -133,19 +140,19 @@ public class MainActivity extends Activity {
         Button btn = new Button(this);
         btn.setText(text);
         btn.setTextColor(fg);
-        btn.setTextSize(14);
+        btn.setTextSize(13);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
         btn.setAllCaps(false);
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(bg);
-        gd.setCornerRadius(28);
+        gd.setCornerRadius(26);
         gd.setStroke(2, 0x33FFFFFF);
         btn.setBackground(gd);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 0, 0, 22);
+        lp.setMargins(0, 0, 0, 20);
         btn.setLayoutParams(lp);
-        btn.setPadding(32, 30, 32, 30);
+        btn.setPadding(28, 28, 28, 28);
         btn.setOnClickListener(l);
         return btn;
     }
@@ -154,7 +161,6 @@ public class MainActivity extends Activity {
     // ШАХМАТНОЕ СОСТОЯНИЕ И РАСПОЗНАВАНИЕ ИЗМЕНЕНИЙ ПО КАДРАМ
     // =========================================================================
     static class BoardTracker {
-        // 8x8 массив символов: 'R','N','B','Q','K','P' (белые), 'r','n','b','q','k','p' (чёрные), '.' (пусто)
         char[][] grid = new char[8][8];
         boolean whiteTurn = true;
         boolean whiteBottom = true;
@@ -183,7 +189,6 @@ public class MainActivity extends Activity {
             hasPrev = false;
         }
 
-        // Вычисляем сигнатуру каждой клетки из Bitmap (средняя яркость + контраст центра клетки)
         int[][] computeSignatures(Bitmap bmp, float bx, float by, float bs) {
             int[][] sig = new int[8][8];
             int w = bmp.getWidth();
@@ -222,7 +227,6 @@ public class MainActivity extends Activity {
             return sig;
         }
 
-        // Проверяем, изменилась ли доска, и обновляем позицию
         boolean updateFromBitmap(Bitmap bmp, float bx, float by, float bs) {
             int[][] cur = computeSignatures(bmp, bx, by, bs);
             if (!hasPrev) {
@@ -242,20 +246,17 @@ public class MainActivity extends Activity {
                 }
             }
             if (changed.size() < 2 || changed.size() > 6) {
-                return false; // Либо ничего не изменилось, либо анимация/перекрытие
+                return false;
             }
 
-            // Рокировка (изменилось 4 клетки на 1-й или 8-й горизонтали)
             if (changed.size() == 4) {
-                boolean applied = tryCastle(changed);
-                if (applied) {
+                if (tryCastle(changed)) {
                     prevSig = cur;
                     whiteTurn = !whiteTurn;
                     return true;
                 }
             }
 
-            // Обычный ход или взятие (ищем откуда ушла фигура и куда пришла)
             int[] from = null, to = null;
             int minVar = Integer.MAX_VALUE;
             int maxVar = -1;
@@ -279,7 +280,6 @@ public class MainActivity extends Activity {
 
             if (from != null && to != null) {
                 char piece = grid[from[0]][from[1]];
-                // Превращение пешки
                 if (piece == 'P' && to[0] == 0) piece = 'Q';
                 if (piece == 'p' && to[0] == 7) piece = 'q';
                 grid[to[0]][to[1]] = piece;
@@ -296,7 +296,6 @@ public class MainActivity extends Activity {
             int onRow = 0;
             for (int[] c : changed) if (c[0] == row) onRow++;
             if (onRow != 4) return false;
-            // Короткая рокировка e1-g1 / e8-g8
             if (grid[row][4] == (whiteTurn ? 'K' : 'k') && grid[row][7] == (whiteTurn ? 'R' : 'r')
                     && grid[row][5] == '.' && grid[row][6] == '.') {
                 grid[row][6] = grid[row][4];
@@ -305,7 +304,6 @@ public class MainActivity extends Activity {
                 grid[row][7] = '.';
                 return true;
             }
-            // Длинная рокировка e1-c1 / e8-c8
             if (grid[row][4] == (whiteTurn ? 'K' : 'k') && grid[row][0] == (whiteTurn ? 'R' : 'r')
                     && grid[row][1] == '.' && grid[row][2] == '.' && grid[row][3] == '.') {
                 grid[row][2] = grid[row][4];
@@ -337,7 +335,6 @@ public class MainActivity extends Activity {
                 if (r < 7) sb.append('/');
             }
             sb.append(whiteTurn ? " w " : " b ");
-            // Права на рокировку по текущему положению королей и ладей
             StringBuilder cast = new StringBuilder();
             if (grid[7][4] == 'K' && grid[7][7] == 'R') cast.append('K');
             if (grid[7][4] == 'K' && grid[7][0] == 'R') cast.append('Q');
@@ -448,7 +445,7 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // ВИЗУАЛЬНЫЙ СЛОЙ ОТРИСОВКИ (СТРЕЛКИ, ПОДСВЕТКА, HUD, КАЛИБРОВКА)
+    // ВИЗУАЛЬНЫЙ СЛОЙ ОТРИСОВКИ
     // =========================================================================
     static class Arrow {
         float x1, y1, x2, y2, w, r;
@@ -472,12 +469,6 @@ public class MainActivity extends Activity {
             setLayerType(LAYER_TYPE_SOFTWARE, null);
         }
 
-        void clear() {
-            hasData = false;
-            arrows.clear();
-            invalidate();
-        }
-
         int[] getThemeColors(int theme) {
             if (theme == 1) return new int[]{0xFF00F5D4, 0xFFFF007F, 0xFF9B5DE5};
             if (theme == 2) return new int[]{0xFFFFD166, 0xFF06D6A0, 0xFF118AB2};
@@ -491,7 +482,6 @@ public class MainActivity extends Activity {
             by = sp.getFloat("by", 450f);
             bs = sp.getFloat("bs", 115f);
 
-            // Режим визуальной калибровки сетки 8x8
             if (calibrating) {
                 drawCalibrationGrid(cv);
                 return;
@@ -552,12 +542,11 @@ public class MainActivity extends Activity {
                 cv.drawLine(posX, by, posX, by + size, p);
                 cv.drawLine(bx, posY, bx + size, posY, p);
             }
-            // Угловые маркеры для перетаскивания
             p.setStyle(Paint.Style.FILL);
             p.setColor(0xFFFF007F);
-            cv.drawCircle(bx, by, 26f, p);
+            cv.drawCircle(bx, by, 30f, p);
             p.setColor(0xFF00F5D4);
-            cv.drawCircle(bx + size, by + size, 26f, p);
+            cv.drawCircle(bx + size, by + size, 30f, p);
         }
 
         void drawEvalBar(Canvas cv, float win, int alphaPct) {
@@ -706,7 +695,7 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // СЛУЖБА: MEDIA PROJECTION + STOCKFISH + ПЛАВАЮЩЕЕ МОД-МЕНЮ
+    // СЛУЖБА: ПЛАВАЮЩЕЕ МОД-МЕНЮ + MEDIA PROJECTION + STOCKFISH
     // =========================================================================
     public static class OverlayService extends Service {
         WindowManager wm;
@@ -732,20 +721,25 @@ public class MainActivity extends Activity {
 
         @Override
         public int onStartCommand(Intent intent, int flags, int id) {
-            if (arrowView == null) {
-                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                if (Build.VERSION.SDK_INT >= 26) {
-                    nm.createNotificationChannel(new NotificationChannel("o", "Chess Standalone", NotificationManager.IMPORTANCE_LOW));
-                }
-                Notification.Builder nb = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, "o") : new Notification.Builder(this);
-                nb.setContentTitle("Chess Arrow Standalone активен").setSmallIcon(android.R.drawable.ic_menu_compass);
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(new NotificationChannel("o", "Chess Mod Menu", NotificationManager.IMPORTANCE_LOW));
+            }
+            Notification.Builder nb = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, "o") : new Notification.Builder(this);
+            nb.setContentTitle("Chess Arrow Mod Menu активен").setSmallIcon(android.R.drawable.ic_menu_compass);
 
-                if (Build.VERSION.SDK_INT >= 29) {
+            boolean hasMediaData = (intent != null && intent.hasExtra("data"));
+            try {
+                if (Build.VERSION.SDK_INT >= 29 && hasMediaData) {
                     startForeground(1, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
                 } else {
                     startForeground(1, nb.build());
                 }
+            } catch (Exception e) {
+                startForeground(1, nb.build());
+            }
 
+            if (arrowView == null) {
                 wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
                 int type = Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE;
 
@@ -769,24 +763,32 @@ public class MainActivity extends Activity {
                 handler = new Handler(Looper.getMainLooper());
                 running = true;
 
+                Toast.makeText(this, "Мод-меню готово! Нажми ♟ слева", Toast.LENGTH_SHORT).show();
+
                 new Thread(() -> {
                     boolean ok = engine.start(this);
                     handler.post(() -> {
-                        if (!ok) {
-                            Toast.makeText(this, "Stockfish не найден в APK (проверь сборку)", Toast.LENGTH_LONG).show();
+                        if (ok) {
+                            runAnalysis();
                         } else {
-                            runAnalysis(); // Первичный расчёт стартовой позиции
+                            Toast.makeText(this, "Stockfish не запустился на этом CPU", Toast.LENGTH_SHORT).show();
                         }
                     });
                 }).start();
             }
 
-            if (intent != null && intent.hasExtra("data") && projection == null) {
-                int code = intent.getIntExtra("code", Activity.RESULT_CANCELED);
-                Intent data = intent.getParcelableExtra("data");
-                MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-                projection = mpm.getMediaProjection(code, data);
-                startScreenCaptureLoop();
+            if (hasMediaData && projection == null) {
+                try {
+                    int code = intent.getIntExtra("code", Activity.RESULT_CANCELED);
+                    Intent data = intent.getParcelableExtra("data");
+                    MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+                    projection = mpm.getMediaProjection(code, data);
+                    if (projection != null) {
+                        startScreenCaptureLoop();
+                    }
+                } catch (Exception e) {
+                    Toast.makeText(this, "Ошибка захвата: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
             }
             return START_STICKY;
         }
@@ -922,25 +924,31 @@ public class MainActivity extends Activity {
             arrowView.invalidate();
         }
 
-        // =====================================================================
-        // ПЛАВАЮЩЕЕ МОД-МЕНЮ И ИНТЕРАКТИВНАЯ КАЛИБРОВКА СЕТКИ
-        // =====================================================================
+        private void showTestVisuals() {
+            EmbeddedStockfish.Result fake = new EmbeddedStockfish.Result();
+            fake.bestMove = "e2e4";
+            fake.altMove = "d2d4";
+            fake.cp = 35;
+            fake.depth = 16;
+            showMoveOnOverlay(fake);
+        }
+
         private void setupFloatingMenu(int type) {
             final SharedPreferences sp = getSharedPreferences("p", 0);
 
             TextView icon = new TextView(this);
             icon.setText("♟");
-            icon.setTextSize(22);
+            icon.setTextSize(24);
             icon.setTextColor(0xFF00F5A0);
             icon.setGravity(Gravity.CENTER);
             GradientDrawable iconBg = new GradientDrawable();
             iconBg.setShape(GradientDrawable.OVAL);
-            iconBg.setColor(0xEE13161F);
+            iconBg.setColor(0xF013161F);
             iconBg.setStroke(4, 0xFF00F5A0);
             icon.setBackground(iconBg);
             floatBtn = icon;
 
-            int size = (int) (getResources().getDisplayMetrics().density * 48);
+            int size = (int) (getResources().getDisplayMetrics().density * 52);
             btnParams = new WindowManager.LayoutParams(
                     size, size, type,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
@@ -996,7 +1004,7 @@ public class MainActivity extends Activity {
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(36, 30, 36, 30);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(0xF412151E);
+            bg.setColor(0xF512151E);
             bg.setCornerRadius(36);
             bg.setStroke(3, 0xFF00F5A0);
             card.setBackground(bg);
@@ -1006,7 +1014,7 @@ public class MainActivity extends Activity {
             header.setGravity(Gravity.CENTER_VERTICAL);
 
             TextView title = new TextView(this);
-            title.setText("CHESS MOD // STANDALONE");
+            title.setText("CHESS MOD // VISUALS");
             title.setTextColor(0xFF00F5A0);
             title.setTextSize(15);
             title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1028,10 +1036,13 @@ public class MainActivity extends Activity {
             list.setPadding(0, 14, 0, 8);
             sv.addView(list);
 
-            // Кнопки управления партией и калибровкой
             list.addView(menuActionBtn("🎯 Калибровать сетку доски", 0xFF00C875, 0xFF09120D, v -> {
                 toggleMenu(type, sp);
                 startCalibrationOverlay(type, sp);
+            }));
+
+            list.addView(menuActionBtn("⚡ Тест визуалов (e2 → e4)", 0xFF283044, 0xFF00F5D4, v -> {
+                showTestVisuals();
             }));
 
             list.addView(menuActionBtn("🔄 Новая партия (сброс позиции)", 0xFF252B3B, 0xFFFFFFFF, v -> {
@@ -1064,7 +1075,6 @@ public class MainActivity extends Activity {
             addSlider(list, sp, "alpha", "Прозрачность", 30, 100, 90);
             addSlider(list, sp, "width", "Толщина стрелок", 50, 160, 100);
 
-            // Темы
             LinearLayout themes = new LinearLayout(this);
             themes.setOrientation(LinearLayout.HORIZONTAL);
             themes.setPadding(0, 16, 0, 8);
@@ -1125,7 +1135,6 @@ public class MainActivity extends Activity {
             return b;
         }
 
-        // Интерактивное перетаскивание углов сетки 8x8 прямо поверх доски
         private void startCalibrationOverlay(int type, SharedPreferences sp) {
             arrowView.calibrating = true;
             arrowView.invalidate();
@@ -1156,7 +1165,7 @@ public class MainActivity extends Activity {
             box.addView(done);
 
             box.setOnTouchListener(new View.OnTouchListener() {
-                int mode = 0; // 1 = top-left, 2 = bottom-right
+                int mode = 0;
 
                 @Override
                 public boolean onTouch(View v, MotionEvent e) {
@@ -1171,8 +1180,8 @@ public class MainActivity extends Activity {
                     if (e.getAction() == MotionEvent.ACTION_DOWN) {
                         double d1 = Math.hypot(x - bx, y - by);
                         double d2 = Math.hypot(x - ex, y - ey);
-                        if (d1 < 120) mode = 1;
-                        else if (d2 < 120) mode = 2;
+                        if (d1 < 130) mode = 1;
+                        else if (d2 < 130) mode = 2;
                         else mode = 0;
                         return mode != 0;
                     } else if (e.getAction() == MotionEvent.ACTION_MOVE && mode != 0) {
